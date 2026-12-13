@@ -21,11 +21,15 @@ from src.analyze_reviews import analyze_reviews_df
 from src.clean_reviews import clean_reviews_df
 from src.config import (
     ANALYZED_REVIEWS_PATH,
+    DATA_DIR,
+    EVAL_LABELED_PATH,
+    EVAL_TEMPLATE_PATH,
     GEMINI_API_KEY,
     GEMINI_MODEL,
     N8N_WEBHOOK_URL,
     RAW_REVIEWS_PATH,
 )
+from src.evaluate import create_eval_template, evaluate_predictions
 from src.generate_sample_data import generate_sample_reviews
 from src.reply_assistant import generate_replies_df, validate_reply_safety
 
@@ -86,6 +90,110 @@ def _send_to_n8n(webhook_url: str, df: pd.DataFrame) -> tuple[bool, str]:
         return False, f"n8n returned HTTP {resp.status_code}: {resp.text[:200]}"
     except requests.RequestException as exc:
         return False, f"Could not reach n8n webhook: {exc}"
+
+
+def _render_step8_eval_panel(preds_df: pd.DataFrame | None = None) -> None:
+    """Interactive Step 8 UI: let the user label 50 reviews with dropdowns and compute real accuracy."""
+    st.markdown(
+        "Pick the true labels yourself using the dropdowns below (leave any unfinished rows blank and save anytime). "
+        "When ready, click **Save & Calculate Accuracy** to compare your labels against Gemini's predictions."
+    )
+
+    if not EVAL_LABELED_PATH.exists():
+        if not EVAL_TEMPLATE_PATH.exists():
+            create_eval_template()
+        pd.read_csv(EVAL_TEMPLATE_PATH).to_csv(EVAL_LABELED_PATH, index=False, encoding="utf-8")
+
+    eval_df = pd.read_csv(EVAL_LABELED_PATH, dtype=str).fillna("")
+    for col in ("true_sentiment", "true_issue", "true_urgency", "true_possible_skin_reaction"):
+        if col not in eval_df.columns:
+            eval_df[col] = ""
+        eval_df[col] = eval_df[col].astype(str).str.strip().str.lower()
+
+    labeled_rows = int((eval_df["true_sentiment"] != "").sum())
+    st.caption(f"Labeled so far: **{labeled_rows} / {len(eval_df)}** reviews (`data/eval_50_labeled.csv`)")
+
+    edited_eval = st.data_editor(
+        eval_df,
+        key="step8_eval_editor",
+        width="stretch",
+        hide_index=True,
+        disabled=["review_id", "product_name", "rating", "review_text"],
+        column_config={
+            "review_id": st.column_config.TextColumn("ID", width="small"),
+            "product_name": st.column_config.TextColumn("Product", width="medium"),
+            "rating": st.column_config.TextColumn("Rating", width="small"),
+            "review_text": st.column_config.TextColumn("Review Text", width="large"),
+            "true_sentiment": st.column_config.SelectboxColumn(
+                "True Sentiment",
+                options=["", "positive", "neutral", "negative"],
+                width="small",
+            ),
+            "true_issue": st.column_config.SelectboxColumn(
+                "True Issue",
+                options=["", "none", "packaging_delivery", "product_quality", "skin_reaction", "pricing_value", "other"],
+                width="medium",
+            ),
+            "true_urgency": st.column_config.SelectboxColumn(
+                "True Urgency",
+                options=["", "low", "medium", "high"],
+                width="small",
+            ),
+            "true_possible_skin_reaction": st.column_config.SelectboxColumn(
+                "Skin Reaction?",
+                options=["", "true", "false"],
+                width="small",
+            ),
+        },
+    )
+
+    b_save, b_eval = st.columns(2)
+    if b_save.button("💾 Save Progress Only", key="save_eval_only", width="stretch"):
+        edited_eval.to_csv(EVAL_LABELED_PATH, index=False, encoding="utf-8")
+        st.success("Saved your labels to data/eval_50_labeled.csv!")
+
+    if b_eval.button("📊 Save & Calculate Accuracy", key="run_eval_btn", type="primary", width="stretch"):
+        edited_eval.to_csv(EVAL_LABELED_PATH, index=False, encoding="utf-8")
+        target_preds = preds_df
+        if target_preds is None and ANALYZED_REVIEWS_PATH.exists():
+            target_preds = pd.read_csv(ANALYZED_REVIEWS_PATH)
+
+        if target_preds is None:
+            st.error("No AI predictions found yet. Load or run analyzed_reviews.csv first.")
+        else:
+            try:
+                report = evaluate_predictions(edited_eval, target_preds)
+                out_report = DATA_DIR / "eval_report.json"
+                out_report.write_text(json.dumps(report, indent=2), encoding="utf-8")
+                metrics = report["metrics"]
+                c1, c2, c3, c4 = st.columns(4)
+                if "sentiment" in metrics:
+                    c1.metric(
+                        "Sentiment Accuracy",
+                        f"{metrics['sentiment']['accuracy'] * 100:.1f}%",
+                        f"n={metrics['sentiment']['evaluated_count']}",
+                    )
+                if "issue" in metrics:
+                    c2.metric(
+                        "Issue Accuracy",
+                        f"{metrics['issue']['accuracy'] * 100:.1f}%",
+                        f"n={metrics['issue']['evaluated_count']}",
+                    )
+                if "urgency" in metrics:
+                    c3.metric(
+                        "Urgency Accuracy",
+                        f"{metrics['urgency']['accuracy'] * 100:.1f}%",
+                        f"n={metrics['urgency']['evaluated_count']}",
+                    )
+                if "possible_skin_reaction" in metrics:
+                    c4.metric(
+                        "Skin Reaction Recall",
+                        f"{metrics['possible_skin_reaction']['recall'] * 100:.1f}%",
+                        f"n={metrics['possible_skin_reaction']['evaluated_count']}",
+                    )
+                st.success("Saved real evaluation metrics to data/eval_report.json!")
+            except ValueError as exc:
+                st.warning(str(exc))
 
 
 _init_state()
@@ -276,11 +384,12 @@ if st.session_state["analyzed_df"] is not None:
         filtered = filtered[filtered["urgency"].isin(selected_urgencies)]
 
     # ---------------- Tabs: Escalation Queue vs Reply Approval ----------------
-    tab_replies, tab_escalations, tab_json = st.tabs(
+    tab_replies, tab_escalations, tab_json, tab_eval = st.tabs(
         [
             f"✍️ Reply Edit & Approval ({int((~filtered['needs_human_review']).sum())})",
             f"🚨 Human Escalation Queue ({int(filtered['needs_human_review'].sum())})",
             "🧾 Raw Structured JSON",
+            "🧪 Step 8: 50-Review Accuracy Test",
         ]
     )
 
@@ -359,6 +468,9 @@ if st.session_state["analyzed_df"] is not None:
             width="stretch",
         )
 
+    with tab_eval:
+        _render_step8_eval_panel(preds_df=df)
+
     # ---------------- Download & n8n Export ----------------
     st.divider()
     st.subheader("⬇️ Download Results & Send Complaint Alerts")
@@ -403,3 +515,5 @@ else:
     st.info(
         "👈 Start by clicking **Load 150 Sample Reviews** (or upload your own CSV) in the sidebar."
     )
+    with st.expander("🧪 Step 8: Label 50 Reviews Yourself & Run Accuracy Test", expanded=False):
+        _render_step8_eval_panel(preds_df=None)
