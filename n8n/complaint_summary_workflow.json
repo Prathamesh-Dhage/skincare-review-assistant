@@ -1,0 +1,155 @@
+{
+  "name": "Skincare Review Complaint Summary Email",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "skincare-complaints",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger-1",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "webhookId": "skincare-complaints-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "const payload = $input.first().json.body || $input.first().json;\nconst complaints = Array.isArray(payload.complaints) ? payload.complaints : [];\n\nconst skinReactions = complaints.filter(c => c.needs_human_review === true || c.issue === 'skin_reaction');\nconst urgentOther = complaints.filter(c => !(c.needs_human_review === true || c.issue === 'skin_reaction') && c.urgency === 'high');\n\nconst formatLines = (items) => items.map((c, i) => {\n  return `${i + 1}. [${c.review_id}] ${c.product_name} (${c.issue}, urgency: ${c.urgency})\\n   Customer: ${c.customer_name} | Rating: ${c.rating}\\n   Review: \"${c.review_text}\"`;\n}).join('\\n\\n');\n\nconst summaryText = [\n  `Brand: ${payload.brand || 'Skincare Brand'}`,\n  `Total Reviews Analyzed: ${payload.total_reviews ?? 'N/A'}`,\n  `Skin Reaction Escalations (Human Review Required): ${skinReactions.length}`,\n  `Other High-Urgency Complaints: ${urgentOther.length}`,\n  '',\n  '=== 🚨 SKIN REACTION ESCALATIONS (NO AUTO-REPLY) ===',\n  skinReactions.length ? formatLines(skinReactions) : 'None',\n  '',\n  '=== ⚠️ HIGH-URGENCY COMPLAINTS ===',\n  urgentOther.length ? formatLines(urgentOther) : 'None'\n].join('\\n');\n\nreturn [{\n  json: {\n    urgent_total: skinReactions.length + urgentOther.length,\n    skin_reaction_count: skinReactions.length,\n    other_urgent_count: urgentOther.length,\n    email_subject: `[Skincare Alert] ${skinReactions.length} Skin Reactions & ${urgentOther.length} Urgent Complaints`,\n    email_body: summaryText\n  }\n}];"
+      },
+      "id": "code-summary-2",
+      "name": "Build Complaint Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-urgent",
+              "leftValue": "={{ $json.urgent_total }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-urgent-3",
+      "name": "Has Urgent Complaints?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "alerts@glowcare.example",
+        "toEmail": "cx-team@glowcare.example",
+        "subject": "={{ $json.email_subject }}",
+        "emailFormat": "text",
+        "text": "={{ $json.email_body }}",
+        "options": {}
+      },
+      "id": "email-send-4",
+      "name": "Send Complaint Summary Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [960, 220]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"status\": \"ok\", \"emailed\": true, \"urgent_total\": $('Build Complaint Summary').item.json.urgent_total } }}",
+        "options": {}
+      },
+      "id": "respond-emailed-5",
+      "name": "Respond Emailed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1200, 220]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"status\": \"ok\", \"emailed\": false, \"reason\": \"No urgent complaints or skin reactions\" } }}",
+        "options": {}
+      },
+      "id": "respond-skipped-6",
+      "name": "Respond No Urgent Items",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [960, 400]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Build Complaint Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Complaint Summary": {
+      "main": [
+        [
+          {
+            "node": "Has Urgent Complaints?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Urgent Complaints?": {
+      "main": [
+        [
+          {
+            "node": "Send Complaint Summary Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond No Urgent Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Complaint Summary Email": {
+      "main": [
+        [
+          {
+            "node": "Respond Emailed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1"
+}
