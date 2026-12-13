@@ -119,12 +119,18 @@ with st.sidebar:
 
     st.divider()
     st.header("2. Gemini API Settings")
+    if GEMINI_API_KEY:
+        st.success("API key loaded securely from .env (hidden)")
+    else:
+        st.warning("No API key found in .env")
     api_key_input = st.text_input(
-        "GEMINI_API_KEY",
-        value=GEMINI_API_KEY,
+        "Override GEMINI_API_KEY (optional)",
+        value="",
         type="password",
-        help="Reads from .env by default. Never commit your real key to GitHub.",
+        placeholder="Leave blank to use .env key",
+        help="Optional override if .env is not set. Your .env key is never shown in the browser.",
     )
+    effective_api_key = api_key_input.strip() or GEMINI_API_KEY
     model_options = ["gemini-3.5-flash-lite", "gemini-4-hydrogen"]
     model_input = st.selectbox(
         "Gemini Model",
@@ -179,7 +185,7 @@ if st.session_state["cleaned_df"] is not None:
     st.divider()
     st.subheader("Steps 3–5: AI Tagging (JSON), Reply Drafting & Skin-Reaction Escalation")
     if st.button("🤖 Run Gemini Analysis & Draft Safe Replies", type="primary"):
-        if not api_key_input.strip():
+        if not effective_api_key:
             st.error("Please add your GEMINI_API_KEY in .env or in the sidebar first.")
         else:
             target_df = st.session_state["cleaned_df"]
@@ -189,7 +195,7 @@ if st.session_state["cleaned_df"] is not None:
             progress_bar = st.progress(0.0, text="Tagging reviews as structured JSON...")
             tagged_df = analyze_reviews_df(
                 target_df,
-                api_key=api_key_input.strip(),
+                api_key=effective_api_key,
                 model_name=model_input,
                 progress_callback=lambda done, total: progress_bar.progress(
                     done / total, text=f"Step 3: Tagged {done}/{total} reviews"
@@ -199,7 +205,7 @@ if st.session_state["cleaned_df"] is not None:
             progress_bar.progress(0.0, text="Applying skin-reaction safety gate & drafting replies...")
             final_df = generate_replies_df(
                 tagged_df,
-                api_key=api_key_input.strip(),
+                api_key=effective_api_key,
                 model_name=model_input,
                 progress_callback=lambda done, total: progress_bar.progress(
                     done / total, text=f"Steps 4–5: Processed {done}/{total} reviews"
