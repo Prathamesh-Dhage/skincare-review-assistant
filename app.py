@@ -152,6 +152,8 @@ def _render_step8_eval_panel(preds_df: pd.DataFrame | None = None) -> None:
         edited_eval.to_csv(EVAL_LABELED_PATH, index=False, encoding="utf-8")
         st.success("Saved your labels to data/eval_50_labeled.csv!")
 
+    out_report = DATA_DIR / "eval_report.json"
+
     if b_eval.button("📊 Save & Calculate Accuracy", key="run_eval_btn", type="primary", width="stretch"):
         edited_eval.to_csv(EVAL_LABELED_PATH, index=False, encoding="utf-8")
         target_preds = preds_df
@@ -163,37 +165,39 @@ def _render_step8_eval_panel(preds_df: pd.DataFrame | None = None) -> None:
         else:
             try:
                 report = evaluate_predictions(edited_eval, target_preds)
-                out_report = DATA_DIR / "eval_report.json"
                 out_report.write_text(json.dumps(report, indent=2), encoding="utf-8")
-                metrics = report["metrics"]
-                c1, c2, c3, c4 = st.columns(4)
-                if "sentiment" in metrics:
-                    c1.metric(
-                        "Sentiment Accuracy",
-                        f"{metrics['sentiment']['accuracy'] * 100:.1f}%",
-                        f"n={metrics['sentiment']['evaluated_count']}",
-                    )
-                if "issue" in metrics:
-                    c2.metric(
-                        "Issue Accuracy",
-                        f"{metrics['issue']['accuracy'] * 100:.1f}%",
-                        f"n={metrics['issue']['evaluated_count']}",
-                    )
-                if "urgency" in metrics:
-                    c3.metric(
-                        "Urgency Accuracy",
-                        f"{metrics['urgency']['accuracy'] * 100:.1f}%",
-                        f"n={metrics['urgency']['evaluated_count']}",
-                    )
-                if "possible_skin_reaction" in metrics:
-                    c4.metric(
-                        "Skin Reaction Recall",
-                        f"{metrics['possible_skin_reaction']['recall'] * 100:.1f}%",
-                        f"n={metrics['possible_skin_reaction']['evaluated_count']}",
-                    )
                 st.success("Saved real evaluation metrics to data/eval_report.json!")
             except ValueError as exc:
                 st.warning(str(exc))
+
+    if out_report.exists():
+        saved_report = json.loads(out_report.read_text(encoding="utf-8"))
+        metrics = saved_report.get("metrics", {})
+        c1, c2, c3, c4 = st.columns(4)
+        if "sentiment" in metrics:
+            c1.metric(
+                "Sentiment Accuracy",
+                f"{metrics['sentiment']['accuracy'] * 100:.1f}%",
+                f"n={metrics['sentiment']['evaluated_count']}",
+            )
+        if "issue" in metrics:
+            c2.metric(
+                "Issue Accuracy",
+                f"{metrics['issue']['accuracy'] * 100:.1f}%",
+                f"n={metrics['issue']['evaluated_count']}",
+            )
+        if "urgency" in metrics:
+            c3.metric(
+                "Urgency Accuracy",
+                f"{metrics['urgency']['accuracy'] * 100:.1f}%",
+                f"n={metrics['urgency']['evaluated_count']}",
+            )
+        if "possible_skin_reaction" in metrics:
+            c4.metric(
+                "Skin Reaction Recall",
+                f"{metrics['possible_skin_reaction']['recall'] * 100:.1f}%",
+                f"n={metrics['possible_skin_reaction']['evaluated_count']}",
+            )
 
 
 _init_state()
